@@ -1,446 +1,560 @@
 --[[
-	ScriptHub.lua  |  v2.4
-	Black, clean hub UI with dark grey buttons, toggles and sliders.  (Roblox / Luau)
+	ScriptHub.lua  |  v3.0
+	Black, clean window with dark grey buttons, toggles and sliders.  (Roblox / Luau)
 
-	Usage:
-		loadstring(game:HttpGet("https://raw.githubusercontent.com/YOU/YOU/main/ScriptHub.lua"))()
-
-	The library never opens the window by itself. The executor gets a
-	table back and decides what to do with it:
-
-		local Hub = loadstring(game:HttpGet(<url>))()
+	Load:
+		local Hub = loadstring(game:HttpGet("https://raw.githubusercontent.com/YOU/YOU/main/ScriptHub.lua"))()
 		Hub:Open()
-		Hub:Notify("ScriptHub loaded")
-		Hub:AddButton("Scripts", "Speed", "Walk speed", function() ... end)
 
-	API:
-		Hub:Open()  Hub:Close()  Hub:Toggle()  Hub:Destroy()
-		Hub:Notify(text, ms)
-		Hub:AddTab(name, icon)
-		Hub:AddLabel(tab, text)
-		Hub:AddButton(tab, title, desc, callback)
-		Hub:AddToggle(tab, title, desc, default, callback)
-		Hub:AddSlider(tab, title, min, max, value, suffix, callback)
-		Hub:SetTheme("Dark" | "Black")
+	Nothing is drawn until you call Open(), so everything below happens
+	first and the window appears already built:
 
-	Toggle key: RightShift
+		local Hub = loadstring(game:HttpGet(URL))()
+		Hub:SetTitle("Nova Hub")
+		Hub:SetVersion("v1.0")
+		Hub:AddTab("Player")                  -- a new page in the left column
+		Hub:RenameTab("Scripts", "Farming")   -- rename a page
+		Hub:RemoveTab("Config")               -- drop a page
+		Hub:SetSection("Player", "Movement")  -- uppercase divider above the next rows
+		Hub:AddButton("Player", "Speed 60", "Walk speed", function() end)
+		Hub:AddToggle("Player", "Fly", "Float in place", false, function(on) end)
+		Hub:AddSlider("Player", "Jump", 50, 400, 50, "", function(v) end)
+		Hub:Open()
+
+	SetSection, AddButton, AddToggle and AddSlider all return a row handle:
+		row:SetText("new title")     row:SetDesc("new subtitle")
+		row:SetValue(120)            row:Remove()
+
+	Hide key: RightShift.  The file refuses to run twice (only one window).
 ]]
+
+---------------------------------------------------------------------
+-- single instance guard
+---------------------------------------------------------------------
+if getgenv and getgenv().ScriptHub and getgenv().ScriptHub.Unload then
+	pcall(getgenv().ScriptHub.Unload)
+end
 
 local Players = game:GetService("Players")
 local UIS = game:GetService("UserInputService")
 local TS = game:GetService("TweenService")
 local LP = Players.LocalPlayer or Players:GetPropertyChangedSignal("LocalPlayer"):Wait()
-
-if getgenv and getgenv().ScriptHub and getgenv().ScriptHub.Destroy then
-	pcall(getgenv().ScriptHub.Destroy)
-end
+local parentGui = LP:WaitForChild("PlayerGui")
 
 ---------------------------------------------------------------------
--- theme
+-- reference palette
 ---------------------------------------------------------------------
-local Themes = {
-	Dark = {
-		bg = Color3.fromRGB(0, 0, 0),
-		panel = Color3.fromRGB(14, 14, 14),
-		surface = Color3.fromRGB(24, 24, 24),
-		surface2 = Color3.fromRGB(34, 34, 34),
-		border = Color3.fromRGB(48, 48, 48),
-		text = Color3.fromRGB(245, 245, 245),
-		muted = Color3.fromRGB(140, 140, 140),
-		accent = Color3.fromRGB(255, 255, 255),
-	},
-	Black = {
-		bg = Color3.fromRGB(0, 0, 0),
-		panel = Color3.fromRGB(6, 6, 6),
-		surface = Color3.fromRGB(16, 16, 16),
-		surface2 = Color3.fromRGB(26, 26, 26),
-		border = Color3.fromRGB(38, 38, 38),
-		text = Color3.fromRGB(240, 240, 240),
-		muted = Color3.fromRGB(128, 128, 128),
-		accent = Color3.fromRGB(255, 255, 255),
-	},
+local C = {
+	sheet = Color3.fromRGB(22, 23, 25),   -- backdrop behind the panel
+	panel = Color3.fromRGB(13, 14, 16),   -- window
+	body  = Color3.fromRGB(13, 14, 16),   -- page background
+	field = Color3.fromRGB(30, 31, 34),   -- button fill, track, thumb off
+	divider = Color3.fromRGB(40, 41, 44),
+	text  = Color3.fromRGB(240, 240, 240), -- title
+	body2 = Color3.fromRGB(225, 226, 228), -- row titles
+	muted = Color3.fromRGB(150, 152, 156), -- section labels, value text
+	dim   = Color3.fromRGB(112, 114, 118), -- subtitles
+	on    = Color3.fromRGB(255, 255, 255), -- toggle filled
+	knob  = Color3.fromRGB(255, 255, 255),
+	track = Color3.fromRGB(60, 62, 66),
+	hover = Color3.fromRGB(24, 25, 28),
 }
-local T = Themes.Dark
 
 local FONT = Enum.Font.Gotham
-local FONT_MED = Enum.Font.GothamMedium
+local FONT_MID = Enum.Font.GothamMedium
 local FONT_BOLD = Enum.Font.GothamBold
+
+local WIDTH, PAD, GAP, RADIUS, ROW_GAP = 340, 36, 16, 12, 7
 
 ---------------------------------------------------------------------
 -- helpers
 ---------------------------------------------------------------------
-local gui, frame, bar, status, tabBar, content, footer, runningLabel, notifyBox, notifyLabel
-
-local function new(className, props, parent)
-	local inst = Instance.new(className)
+local function make(class, props, parent)
+	local inst = Instance.new(class)
 	for k, v in pairs(props) do
 		inst[k] = v
 	end
-	if parent then inst.Parent = parent end
+	inst.Parent = parent
 	return inst
 end
 
 local function corner(inst, r)
-	new("UICorner", { CornerRadius = UDim.new(0, r or 8) }, inst)
+	make("UICorner", { CornerRadius = UDim.new(0, r) }, inst)
 	return inst
 end
 
-local function stroke(inst, color, thickness)
-	new("UIStroke", { Color = color or T.border, Thickness = thickness or 1 }, inst)
-	return inst
-end
-
-local function padding(inst, all, lr, tb)
-	new("UIPadding", {
-		PaddingTop = UDim.new(0, tb or all),
-		PaddingBottom = UDim.new(0, tb or all),
-		PaddingLeft = UDim.new(0, lr or all),
-		PaddingRight = UDim.new(0, lr or all),
+local function pad(inst, lr, tb, b)
+	make("UIPadding", {
+		PaddingLeft = UDim.new(0, lr),
+		PaddingRight = UDim.new(0, lr),
+		PaddingTop = UDim.new(0, tb),
+		PaddingBottom = UDim.new(0, b or tb),
 	}, inst)
 	return inst
 end
 
-local function list(inst, fill, gap)
-	new("UIListLayout", {
-		FillDirection = fill or Enum.FillDirection.Vertical,
-		Padding = UDim.new(0, gap or 6),
+local function column(inst, gap)
+	make("UIListLayout", {
+		FillDirection = Enum.FillDirection.Vertical,
+		Padding = UDim.new(0, gap),
 		SortOrder = Enum.SortOrder.LayoutOrder,
+		HorizontalAlignment = Enum.HorizontalAlignment.Left,
 	}, inst)
 	return inst
 end
 
-local function clear(container)
-	for _, k in ipairs(container:GetChildren()) do
-		if k:IsA("GuiObject") then k:Destroy() end
-	end
+local function tween(inst, goal, time)
+	TS:Create(inst, TweenInfo.new(time or 0.14, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), goal):Play()
 end
 
+local pages = {}
+local pageOrder = {}
+local state = { title = "SCRIPTHUB", version = "v2.4" }
+local isOpen = false
+local dragState = nil
+
 ---------------------------------------------------------------------
--- screen + window
+-- shell
 ---------------------------------------------------------------------
-gui = new("ScreenGui", {
+local sheet = make("ScreenGui", {
 	Name = "ScriptHub",
 	ResetOnSpawn = false,
 	IgnoreGuiInset = true,
 	DisplayOrder = 999,
 	ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
-}, LP:WaitForChild("PlayerGui"))
+}, parentGui)
 
-frame = new("Frame", {
-	Name = "Window",
-	Position = UDim2.fromOffset(60, 90),
-	Size = UDim2.fromOffset(470, 320),
-	BackgroundColor3 = T.bg,
+local panel = make("Frame", {
+	AnchorPoint = Vector2.new(0.5, 0.5),
+	Position = UDim2.fromScale(0.5, 0.5),
+	Size = UDim2.fromOffset(WIDTH, 0),
+	AutomaticSize = Enum.AutomaticSize.Y,
+	BackgroundColor3 = C.panel,
 	BorderSizePixel = 0,
-	ClipsDescendants = true,
 	Visible = false,
-}, gui)
-corner(frame, 12)
-stroke(frame, T.border)
+}, sheet)
+corner(panel, 24)
+make("UIStroke", { Color = C.divider, Thickness = 1 }, panel)
+pad(panel, PAD, PAD, PAD)
+column(panel, 0)
 
-bar = new("Frame", { Size = UDim2.new(1, 0, 0, 34), BackgroundColor3 = T.panel, BorderSizePixel = 0 }, frame)
-padding(bar, 0, 12, 0)
-new("Frame", { Position = UDim2.new(0, 0, 1, -1), Size = UDim2.new(1, 0, 0, 1), BackgroundColor3 = T.border, BorderSizePixel = 0 }, bar)
+-- header: dot + title + version, close on the right
+local header = make("Frame", {
+	Size = UDim2.new(1, 0, 0, 22),
+	BackgroundTransparency = 1,
+	LayoutOrder = 1,
+}, panel)
 
-corner(new("Frame", { Position = UDim2.fromOffset(0, 14), Size = UDim2.fromOffset(6, 6), BackgroundColor3 = T.accent, BorderSizePixel = 0 }, bar), 3)
+local dot = make("Frame", {
+	Position = UDim2.fromOffset(0, 7),
+	Size = UDim2.fromOffset(7, 7),
+	BackgroundColor3 = C.text,
+	BorderSizePixel = 0,
+	AnchorPoint = Vector2.new(0, 0.5),
+}, header)
+dot.Position = UDim2.fromOffset(0, 11)
+corner(dot, 4)
 
-new("TextLabel", {
-	Position = UDim2.fromOffset(13, 0),
-	Size = UDim2.new(1, -140, 1, 0),
+local titleLabel = make("TextLabel", {
+	Position = UDim2.fromOffset(17, 0),
+	Size = UDim2.new(1, -50, 1, 0),
 	BackgroundTransparency = 1,
 	Font = FONT_BOLD,
-	Text = "SCRIPTHUB",
-	TextSize = 12,
-	TextColor3 = T.text,
+	Text = state.title,
+	TextSize = 13,
+	TextColor3 = C.text,
 	TextXAlignment = Enum.TextXAlignment.Left,
-}, bar)
+	TextTruncate = Enum.TextTruncate.AtEnd,
+}, header)
 
-new("TextLabel", {
-	Position = UDim2.new(1, -126, 0, 0),
-	Size = UDim2.fromOffset(64, 34),
+local versionLabel = make("TextLabel", {
+	Position = UDim2.new(1, -34, 0, 0),
+	Size = UDim2.fromOffset(26, 22),
 	BackgroundTransparency = 1,
 	Font = FONT,
-	Text = "v2.4",
-	TextSize = 10,
-	TextColor3 = T.muted,
+	Text = state.version,
+	TextSize = 13,
+	TextColor3 = C.muted,
 	TextXAlignment = Enum.TextXAlignment.Right,
-}, bar)
+}, header)
 
-status = new("TextLabel", {
+local closeBtn = make("TextButton", {
 	AnchorPoint = Vector2.new(1, 0),
-	Position = UDim2.new(1, -60, 0, 0),
-	Size = UDim2.fromOffset(56, 34),
-	BackgroundTransparency = 1,
-	Font = FONT_MED,
-	Text = "READY",
-	TextSize = 10,
-	TextColor3 = T.muted,
-	TextXAlignment = Enum.TextXAlignment.Right,
-}, bar)
-
-local closeBtn = new("TextButton", {
-	AnchorPoint = Vector2.new(1, 0),
-	Position = UDim2.new(1, 0, 0, 0),
-	Size = UDim2.fromOffset(34, 34),
+	Position = UDim2.new(1, 4, 0, 0),
+	Size = UDim2.fromOffset(22, 22),
 	BackgroundTransparency = 1,
 	Font = FONT,
 	Text = "X",
-	TextSize = 13,
-	TextColor3 = T.muted,
+	TextSize = 15,
+	TextColor3 = C.muted,
 	AutoButtonColor = false,
-}, bar)
+}, header)
 
-tabBar = new("Frame", { Position = UDim2.fromOffset(0, 34), Size = UDim2.fromOffset(96, 236), BackgroundColor3 = T.panel, BorderSizePixel = 0 }, frame)
-stroke(tabBar, T.border)
-padding(tabBar, 0, 8, 10)
-list(tabBar, nil, 4)
-
-content = new("Frame", { Position = UDim2.fromOffset(96, 34), Size = UDim2.new(1, -96, 1, -34), BackgroundColor3 = T.bg, BorderSizePixel = 0 }, frame)
-padding(content, 12)
-list(content, nil, 6)
-
-footer = new("Frame", { Position = UDim2.new(0, 96, 1, -26), Size = UDim2.new(1, -96, 0, 26), BackgroundColor3 = T.panel, BorderSizePixel = 0 }, frame)
-stroke(footer, T.border)
-padding(footer, 0, 10, 0)
-
-runningLabel = new("TextLabel", { Size = UDim2.new(1, -70, 1, 0), BackgroundTransparency = 1, Font = FONT, Text = "0 running", TextSize = 10, TextColor3 = T.muted, TextXAlignment = Enum.TextXAlignment.Left }, footer)
-new("TextLabel", { AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, 0, 0, 0), Size = UDim2.fromOffset(80, 26), BackgroundTransparency = 1, Font = FONT, Text = "R-SHIFT", TextSize = 10, TextColor3 = T.muted, TextXAlignment = Enum.TextXAlignment.Right }, footer)
+-- footer status line
+local footer = make("Frame", {
+	Size = UDim2.new(1, 0, 0, 14),
+	LayoutOrder = 4,
+	BackgroundTransparency = 1,
+}, panel)
+local statusLabel = make("TextLabel", {
+	Size = UDim2.new(1, 0, 1, 0),
+	BackgroundTransparency = 1,
+	Font = FONT,
+	Text = "",
+	TextSize = 10,
+	TextColor3 = C.muted,
+	TextXAlignment = Enum.TextXAlignment.Left,
+}, footer)
 
 ---------------------------------------------------------------------
--- state
+-- page machinery
 ---------------------------------------------------------------------
-local tabs = {}
-local tabOrder = {}
-local open = false
-local running = 0
-
-local function tween(inst, goal, time)
-	TS:Create(inst, TweenInfo.new(time or 0.15, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), goal):Play()
+local function selectPage(name)
+	for other, data in pairs(pages) do
+		local active = other == name
+		data.btn.BackgroundColor3 = active and C.field or C.body
+		data.btn.TextColor3 = active and C.text or C.muted
+		data.container.Visible = active
+	end
 end
 
-local function setRunning(n)
-	running = n
-	runningLabel.Text = n .. " running"
-end
+local function addTab(name, order)
+	if pages[name] then return end
+	local btn = make("TextButton", {
+		Size = UDim2.new(1, 0, 0, 20),
+		BackgroundColor3 = C.body,
+		BorderSizePixel = 0,
+		Font = FONT_MID,
+		Text = name,
+		TextSize = 11,
+		TextColor3 = C.muted,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		AutoButtonColor = false,
+		LayoutOrder = order or (#pageOrder + 1),
+	}, tabColumn)
+	corner(btn, 6)
+	pad(btn, 8, 0, 0)
 
-local function showWindow()
-	if open then return end
-	open = true
-	frame.Visible = true
-	frame.Size = UDim2.fromOffset(452, 292)
-	tween(frame, { Size = UDim2.fromOffset(470, 320) }, 0.18)
-	status.Text = "READY"
-	status.TextColor3 = T.muted
-	if #tabOrder == 0 then Hub.AddTab("Scripts") end
-end
+	local container = make("Frame", {
+		Size = UDim2.new(1, 0, 0, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		BackgroundTransparency = 1,
+		Visible = false,
+		LayoutOrder = order or (#pageOrder + 1),
+	}, stack)
+	make("UIListLayout", {
+		FillDirection = Enum.FillDirection.Vertical,
+		Padding = UDim.new(0, ROW_GAP),
+		SortOrder = Enum.SortOrder.LayoutOrder,
+		HorizontalAlignment = Enum.HorizontalAlignment.Left,
+	}, container)
 
-local function hideWindow()
-	if not open then return end
-	open = false
-	tween(frame, { Size = UDim2.fromOffset(452, 292) }, 0.12)
-	task.delay(0.13, function()
-		if not open then frame.Visible = false end
+	pages[name] = { btn = btn, container = container }
+	table.insert(pageOrder, name)
+	btn.MouseButton1Click:Connect(function() selectPage(name) end)
+	btn.MouseEnter:Connect(function()
+		if pages[name].btn.BackgroundColor3 ~= C.field then btn.BackgroundColor3 = C.hover end
 	end)
-	status.Text = "HIDDEN"
-	status.TextColor3 = T.muted
-end
-
-local function toggleWindow()
-	if open then hideWindow() else showWindow() end
-end
-
--- drag
-local dragging, dragStart, startPos = false, nil, nil
-bar.InputBegan:Connect(function(input)
-	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-		dragging = true
-		dragStart = input.Position
-		startPos = frame.Position
-	end
-end)
-UIS.InputChanged:Connect(function(input)
-	if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
-		local delta = input.Position - dragStart
-		frame.Position = UDim2.fromOffset(startPos.X.Offset + delta.X, startPos.Y.Offset + delta.Y)
-	end
-end)
-UIS.InputEnded:Connect(function(input)
-	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-		dragging = false
-	end
-end)
-
-closeBtn.MouseEnter:Connect(function() closeBtn.TextColor3 = T.text end)
-closeBtn.MouseLeave:Connect(function() closeBtn.TextColor3 = T.muted end)
-
----------------------------------------------------------------------
--- notifications
----------------------------------------------------------------------
-notifyBox = new("Frame", { AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 60, 1, -44), Size = UDim2.fromOffset(220, 30), BackgroundColor3 = T.surface2, BorderSizePixel = 0, Visible = false }, gui)
-corner(notifyBox, 8)
-stroke(notifyBox, T.border)
-notifyLabel = new("TextLabel", { Position = UDim2.fromOffset(10, 0), Size = UDim2.new(1, -20, 1, 0), BackgroundTransparency = 1, Font = FONT, Text = "Script executed", TextSize = 11, TextColor3 = T.text, TextXAlignment = Enum.TextXAlignment.Left }, notifyBox)
-
-local notifySeq = 0
-local function notify(text, ms)
-	notifySeq = notifySeq + 1
-	local id = notifySeq
-	notifyLabel.Text = text or "Script executed"
-	notifyBox.Visible = true
-	tween(notifyBox, { Size = UDim2.fromOffset(220, 30) }, 0.15)
-	task.delay((ms or 1400) / 1000, function()
-		if id == notifySeq then notifyBox.Visible = false end
+	btn.MouseLeave:Connect(function()
+		if pages[name].btn.BackgroundColor3 ~= C.field then btn.BackgroundColor3 = C.body end
 	end)
+	selectPage(name)
+end
+
+local function removeTab(name)
+	local data = pages[name]
+	if not data then return end
+	data.btn:Destroy()
+	data.container:Destroy()
+	pages[name] = nil
+	for i, v in ipairs(pageOrder) do
+		if v == name then table.remove(pageOrder, i) break end
+	end
+	for _, other in ipairs(pageOrder) do selectPage(other) return end
+end
+
+local function page(tabName)
+	local data = pages[tabName]
+	if not data then
+		warn("[ScriptHub] no such tab: " .. tostring(tabName))
+	end
+	return data and data.container
+end
+
+---------------------------------------------------------------------
+-- page + stack (left column, content)
+---------------------------------------------------------------------
+local body = make("Frame", {
+	Size = UDim2.new(1, 0, 1, 0),
+	BackgroundTransparency = 1,
+	LayoutOrder = 3,
+}, panel)
+
+local tabColumn = make("Frame", {
+	Size = UDim2.fromOffset(84, 0),
+	AutomaticSize = Enum.AutomaticSize.Y,
+	BackgroundTransparency = 1,
+}, body)
+column(tabColumn, 3)
+
+local contentFrame = make("Frame", {
+	Position = UDim2.fromOffset(96, 0),
+	Size = UDim2.new(1, -96, 1, 0),
+	BackgroundTransparency = 1,
+	ClipsDescendants = true,
+}, body)
+
+local stack = make("Frame", {
+	Size = UDim2.new(1, 0, 0, 0),
+	AutomaticSize = Enum.AutomaticSize.Y,
+	BackgroundTransparency = 1,
+}, contentFrame)
+column(stack, 0)
+
+---------------------------------------------------------------------
+-- row primitives
+---------------------------------------------------------------------
+local function rowFrame(tabName, height)
+	local container = page(tabName)
+	if not container then return end
+	return make("Frame", {
+		Size = UDim2.new(1, 0, 0, height),
+		BackgroundTransparency = 1,
+	}, container)
+end
+
+local function divider(inst)
+	return make("Frame", {
+		AnchorPoint = Vector2.new(0, 1),
+		Position = UDim2.new(0, 0, 1, 0),
+		Size = UDim2.new(1, 0, 0, 1),
+		BackgroundColor3 = C.divider,
+		BorderSizePixel = 0,
+	}, inst)
+end
+
+local function labelBlock(row, title, desc, widthOffset)
+	local left = make("Frame", {
+		Size = UDim2.new(1, widthOffset, 1, 0),
+		BackgroundTransparency = 1,
+	}, row)
+	local nameLabel = make("TextLabel", {
+		Size = UDim2.new(1, 0, 0, 16),
+		AnchorPoint = Vector2.new(0, 0),
+		Position = UDim2.fromOffset(0, 0),
+		BackgroundTransparency = 1,
+		Font = FONT_MID,
+		Text = title,
+		TextSize = 12,
+		TextColor3 = C.body2,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+	}, left)
+	local descLabel
+	if desc then
+		nameLabel.Position = UDim2.fromOffset(0, -2)
+		descLabel = make("TextLabel", {
+			Position = UDim2.fromOffset(0, 14),
+			Size = UDim2.new(1, 0, 0, 14),
+			BackgroundTransparency = 1,
+			Font = FONT,
+			Text = desc,
+			TextSize = 10,
+			TextColor3 = C.dim,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			TextTruncate = Enum.TextTruncate.AtEnd,
+		}, left)
+	end
+	return nameLabel, descLabel
 end
 
 ---------------------------------------------------------------------
 -- components
 ---------------------------------------------------------------------
-local function page(tabName)
-	local tab = tabs[tabName]
-	if not tab then
-		warn("[ScriptHub] unknown tab: " .. tostring(tabName))
-		return nil
-	end
-	return tab.container
-end
-
-local function addLabel(tabName, text)
-	local c = page(tabName)
-	if not c then return end
-	new("TextLabel", {
-		Size = UDim2.new(1, 0, 0, 14),
+local function addSection(tabName, text)
+	local container = page(tabName)
+	if not container then return end
+	local row = make("Frame", {
+		Size = UDim2.new(1, 0, 0, 24),
 		BackgroundTransparency = 1,
-		Font = FONT_MED,
-		Text = text,
-		TextSize = 9,
-		TextColor3 = T.muted,
+	}, container)
+	local label = make("TextLabel", {
+		AnchorPoint = Vector2.new(0, 1),
+		Position = UDim2.new(0, 0, 1, -2),
+		Size = UDim2.new(1, 0, 0, 12),
+		BackgroundTransparency = 1,
+		Font = FONT_MID,
+		Text = string.upper(text),
+		TextSize = 10,
+		TextColor3 = C.muted,
 		TextXAlignment = Enum.TextXAlignment.Left,
-	}, c)
-end
-
-local function row(tabName, title, desc)
-	local c = page(tabName)
-	if not c then return end
-	local card = new("Frame", { Size = UDim2.new(1, 0, 0, 40), BackgroundColor3 = T.surface, BorderSizePixel = 0 }, c)
-	corner(card, 8)
-	stroke(card, T.border)
-	padding(card, 0, 10, 0)
-
-	local left = new("Frame", { Size = UDim2.new(1, -60, 1, 0), BackgroundTransparency = 1 }, card)
-	new("TextLabel", { Position = UDim2.fromOffset(0, 5), Size = UDim2.new(1, 0, 0, 18), BackgroundTransparency = 1, Font = FONT_MED, Text = title, TextSize = 12, TextColor3 = T.text, TextXAlignment = Enum.TextXAlignment.Left }, left)
-	if desc then
-		new("TextLabel", { Position = UDim2.fromOffset(0, 22), Size = UDim2.new(1, 0, 0, 12), BackgroundTransparency = 1, Font = FONT, Text = desc, TextSize = 10, TextColor3 = T.muted, TextXAlignment = Enum.TextXAlignment.Left }, left)
-	end
-	return card
-end
-
-local function addTOggle(tabName, title, desc, default, callback)
-	local card = row(tabName, title, desc)
-	if not card then return end
-
-	local on = default == true
-	local switch = new("Frame", {
-		AnchorPoint = Vector2.new(1, 0.5),
-		Position = UDim2.new(1, -10, 0.5, 0),
-		Size = UDim2.fromOffset(34, 18),
-		BackgroundColor3 = on and T.accent or T.surface2,
-		BorderSizePixel = 0,
-	}, card)
-	corner(switch, 9)
-	local outline = stroke(switch, on and T.accent or T.border)
-
-	local knob = new("Frame", { Position = UDim2.fromOffset(on and 18 or 2, 2), Size = UDim2.fromOffset(14, 14), BackgroundColor3 = on and T.bg or T.muted, BorderSizePixel = 0 }, switch)
-	corner(knob, 7)
-
-	local btn = new("TextButton", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Text = "" }, switch)
-	btn.MouseButton1Click:Connect(function()
-		on = not on
-		switch.BackgroundColor3 = on and T.accent or T.surface2
-		outline.Color = on and T.accent or T.border
-		knob.BackgroundColor3 = on and T.bg or T.muted
-		tween(knob, { Position = UDim2.fromOffset(on and 18 or 2, 2) }, 0.12)
-		if callback then pcall(callback, on) end
-	end)
-	return switch
+	}, row)
+	return {
+		SetText = function(_, v) label.Text = string.upper(v) end,
+		Remove = function() row:Destroy() end,
+	}
 end
 
 local function addButton(tabName, title, desc, callback)
-	local card = row(tabName, title, desc)
-	if not card then return end
+	local row = rowFrame(tabName, desc and 46 or 40)
+	if not row then return end
+	local nameLabel, descLabel = labelBlock(row, title, desc, -60)
 
-	local btn = new("TextButton", {
+	local pill = make("TextButton", {
 		AnchorPoint = Vector2.new(1, 0.5),
-		Position = UDim2.new(1, -10, 0.5, 0),
-		Size = UDim2.fromOffset(46, 24),
-		BackgroundColor3 = T.surface2,
+		Position = UDim2.new(1, 0, 0.5, 0),
+		Size = UDim2.fromOffset(52, 22),
+		BackgroundColor3 = C.field,
 		BorderSizePixel = 0,
-		Font = FONT_MED,
-		Text = "Run",
+		Font = FONT_MID,
 		TextSize = 11,
-		TextColor3 = T.text,
+		TextColor3 = C.body2,
+		Text = "Run",
 		AutoButtonColor = false,
-	}, card)
-	corner(btn, 6)
-	stroke(btn, T.border)
+	}, row)
+	corner(pill, 6)
+	divider(row)
 
-	btn.MouseButton1Click:Connect(function()
-		btn.Text = "..."
-		btn.TextColor3 = T.accent
-		if callback then pcall(callback) end
-		setRunning(running + 1)
-		task.delay(0.9, function()
-			btn.Text = "Run"
-			btn.TextColor3 = T.text
-			setRunning(math.max(0, running - 1))
-			notify("Ran " .. title)
+	pill.MouseButton1Click:Connect(function()
+		if pill.Text ~= "Run" then return end
+		pill.Text = "..."
+		task.spawn(function()
+			if callback then pcall(callback) end
+			task.wait(0.25)
+			pill.Text = "Run"
 		end)
 	end)
-	return btn
+
+	return {
+		SetText = function(_, v) nameLabel.Text = v end,
+		SetDesc = function(_, v) descLabel.Text = v end,
+		Remove = function() row:Destroy() end,
+	}
+end
+
+local function addToggle(tabName, title, desc, default, callback)
+	local row = rowFrame(tabName, desc and 56 or 46)
+	if not row then return end
+	local nameLabel, descLabel = labelBlock(row, title, desc, -60)
+
+	local on = default == true
+	local switch = make("Frame", {
+		AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.new(1, 0, 0.5, 0),
+		Size = UDim2.fromOffset(38, 20),
+		BackgroundColor3 = on and C.on or C.field,
+		BorderSizePixel = 0,
+	}, row)
+	corner(switch, 10)
+
+	local knob = make("Frame", {
+		Position = UDim2.fromOffset(on and 20 or 2, 2),
+		Size = UDim2.fromOffset(16, 16),
+		BackgroundColor3 = C.knob,
+		BorderSizePixel = 0,
+	}, switch)
+	corner(knob, 8)
+
+	local hit = make("TextButton", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Text = "" }, switch)
+	divider(row)
+
+	local function paint(value)
+		switch.BackgroundColor3 = value and C.on or C.field
+		tween(knob, { Position = UDim2.fromOffset(value and 20 or 2, 2) }, 0.12)
+	end
+
+	hit.MouseButton1Click:Connect(function()
+		on = not on
+		paint(on)
+		if callback then pcall(callback, on) end
+	end)
+
+	return {
+		SetText = function(_, v) nameLabel.Text = v end,
+		SetDesc = function(_, v) descLabel.Text = v end,
+		SetValue = function(_, v) on = v; paint(on) end,
+		Remove = function() row:Destroy() end,
+	}
 end
 
 local function addSlider(tabName, title, min, max, value, suffix, callback)
-	local c = page(tabName)
-	if not c then return end
-	min, max = math.min(min, max), math.max(min, max)
+	min = math.min(min, max)
+	max = math.max(min, max)
+	value = math.clamp(value or min, min, max)
 
-	local card = new("Frame", { Size = UDim2.new(1, 0, 0, 48), BackgroundColor3 = T.surface, BorderSizePixel = 0 }, c)
-	corner(card, 8)
-	stroke(card, T.border)
-	padding(card, 0, 10, 6)
+	local row = rowFrame(tabName, 62)
+	if not row then return end
 
-	new("TextLabel", { Position = UDim2.fromOffset(0, 4), Size = UDim2.new(1, -60, 0, 14), BackgroundTransparency = 1, Font = FONT_MED, Text = title, TextSize = 12, TextColor3 = T.text, TextXAlignment = Enum.TextXAlignment.Left }, card)
-	local valueLabel = new("TextLabel", { Position = UDim2.new(1, -60, 0, 4), Size = UDim2.fromOffset(60, 14), BackgroundTransparency = 1, Font = FONT_MED, Text = tostring(value) .. (suffix or ""), TextSize = 10, TextColor3 = T.muted, TextXAlignment = Enum.TextXAlignment.Right }, card)
+	local nameLabel = make("TextLabel", {
+		Size = UDim2.new(1, -60, 0, 16),
+		BackgroundTransparency = 1,
+		Font = FONT_MID,
+		Text = title,
+		TextSize = 12,
+		TextColor3 = C.body2,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+	}, row)
 
-	local track = new("Frame", { Position = UDim2.fromOffset(0, 30), Size = UDim2.new(1, 0, 0, 4), BackgroundColor3 = T.surface2, BorderSizePixel = 0 }, card)
+	local valueLabel = make("TextLabel", {
+		AnchorPoint = Vector2.new(1, 0),
+		Position = UDim2.new(1, 0, 0, 0),
+		Size = UDim2.fromOffset(52, 16),
+		BackgroundTransparency = 1,
+		Font = FONT,
+		Text = tostring(value) .. (suffix or ""),
+		TextSize = 11,
+		TextColor3 = C.muted,
+		TextXAlignment = Enum.TextXAlignment.Right,
+	}, row)
+
+	local track = make("Frame", {
+		AnchorPoint = Vector2.new(0, 1),
+		Position = UDim2.new(0, 0, 1, -1),
+		Size = UDim2.new(1, 0, 0, 3),
+		BackgroundColor3 = C.track,
+		BorderSizePixel = 0,
+	}, row)
 	corner(track, 2)
-	local startPct = (value - min) / (max - min)
-	local fill = new("Frame", { Size = UDim2.new(startPct, 0, 1, 0), BackgroundColor3 = T.accent, BorderSizePixel = 0 }, track)
-	corner(fill, 2)
-	local knob = new("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(startPct, 0, 0.5, 0), Size = UDim2.fromOffset(10, 10), BackgroundColor3 = T.text, BorderSizePixel = 0 }, track)
-	corner(knob, 5)
 
-	local hit = new("TextButton", { Position = UDim2.fromOffset(0, 22), Size = UDim2.new(1, 0, 0, 20), BackgroundTransparency = 1, Text = "" }, card)
+	local startPct = (value - min) / math.max(max - min, 1)
+	local knob = make("Frame", {
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.new(startPct, 0, 0.5, 0),
+		Size = UDim2.fromOffset(7, 7),
+		BackgroundColor3 = C.knob,
+		BorderSizePixel = 0,
+	}, track)
+	corner(knob, 4)
+
+	local hit = make("TextButton", {
+		AnchorPoint = Vector2.new(0, 1),
+		Position = UDim2.new(0, 0, 1, 4),
+		Size = UDim2.new(1, 0, 0, 14),
+		BackgroundTransparency = 1,
+		Text = "",
+	}, row)
+	divider(row)
+
 	local holding = false
 
-	local function apply(x)
+	local function apply(x, fire)
 		local pct = math.clamp((x - track.AbsolutePosition.X) / math.max(track.AbsoluteSize.X, 1), 0, 1)
 		local v = math.floor(min + (max - min) * pct + 0.5)
-		fill.Size = UDim2.new(pct, 0, 1, 0)
 		knob.Position = UDim2.new(pct, 0, 0.5, 0)
 		valueLabel.Text = tostring(v) .. (suffix or "")
-		if callback then pcall(callback, v) end
+		if fire and callback then pcall(callback, v) end
 	end
 
 	hit.InputBegan:Connect(function(input)
 		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
 			holding = true
-			apply(input.Position.X)
+			apply(input.Position.X, true)
 		end
 	end)
 	UIS.InputChanged:Connect(function(input)
 		if holding and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
-			apply(input.Position.X)
+			apply(input.Position.X, true)
 		end
 	end)
 	UIS.InputEnded:Connect(function(input)
@@ -448,86 +562,161 @@ local function addSlider(tabName, title, min, max, value, suffix, callback)
 			holding = false
 		end
 	end)
-	return { Set = function(_, v) apply(track.AbsolutePosition.X + track.AbsoluteSize.X * ((v - min) / (max - min))) end }
+
+	return {
+		SetText = function(_, v) nameLabel.Text = v end,
+		SetValue = function(_, v) apply(track.AbsolutePosition.X + track.AbsoluteSize.X * ((v - min) / math.max(max - min, 1)), false) end,
+		Remove = function() row:Destroy() end,
+	}
 end
 
 ---------------------------------------------------------------------
--- tabs
+-- open / close / drag
 ---------------------------------------------------------------------
-local function selectTab(name)
-	for other, data in pairs(tabs) do
-		data.btn.BackgroundColor3 = (other == name) and T.surface2 or T.panel
-		data.btn.TextColor3 = (other == name) and T.text or T.muted
-		data.container.Visible = (other == name)
+local function show()
+	if isOpen then return end
+	isOpen = true
+	panel.Visible = true
+	statusLabel.Text = ""
+end
+
+local function hide()
+	if not isOpen then return end
+	isOpen = false
+	task.delay(0.08, function()
+		if not isOpen then
+			panel.Visible = false
+		end
+	end)
+end
+
+local function toggle()
+	if isOpen then hide() else show() end
+end
+
+local function beginDrag(input)
+	if input.UserInputType ~= Enum.UserInputType.MouseButton1 and input.UserInputType ~= Enum.UserInputType.Touch then return end
+	dragState = { start = input.Position, origin = panel.Position }
+end
+
+header.InputBegan:Connect(beginDrag)
+
+UIS.InputChanged:Connect(function(input)
+	if not dragState then return end
+	if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+		local d = input.Position - dragState.start
+		panel.Position = UDim2.fromOffset(dragState.origin.X.Offset + d.X, dragState.origin.Y.Offset + d.Y)
 	end
-end
+end)
 
-local function addTab(name)
-	if tabs[name] then return end
+UIS.InputEnded:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		dragState = nil
+	end
+end)
 
-	local btn = new("TextButton", {
-		Size = UDim2.new(1, 0, 0, 22),
-		BackgroundColor3 = T.panel,
-		Font = FONT_MED,
-		Text = name,
-		TextSize = 11,
-		TextColor3 = T.muted,
-		BorderSizePixel = 0,
-		AutoButtonColor = false,
-	}, tabBar)
-	corner(btn, 6)
+UIS.InputBegan:Connect(function(input, processed)
+	if processed then return end
+	if input.KeyCode == Enum.KeyCode.RightShift then toggle() end
+end)
 
-	local container = new("Frame", { Size = UDim2.new(1, 0, 1, 0), BackgroundTransparency = 1, Visible = false }, content)
-	padding(container, 0, 0, 0)
-	list(container, nil, 6)
-
-	tabs[name] = { btn = btn, container = container }
-	table.insert(tabOrder, name)
-	btn.MouseButton1Click:Connect(function() selectTab(name) end)
-	selectTab(name)
-end
+closeBtn.MouseEnter:Connect(function() closeBtn.TextColor3 = C.text end)
+closeBtn.MouseLeave:Connect(function() closeBtn.TextColor3 = C.muted end)
+closeBtn.MouseButton1Click:Connect(hide)
 
 ---------------------------------------------------------------------
 -- public API
 ---------------------------------------------------------------------
 local Hub = {}
 
-function Hub:Open() showWindow() end
-function Hub:Close() hideWindow() end
-function Hub:Toggle() toggleWindow() end
-function Hub:Notify(text, ms) notify(text, ms) end
-function Hub:AddTab(name) addTab(name) end
-function Hub:AddLabel(tab, text) addLabel(tab, text) end
-function Hub:AddButton(tab, title, desc, cb) return addButton(tab, title, desc, cb) end
-function Hub:AddToggle(tab, title, desc, def, cb) return addTOggle(tab, title, desc, def, cb) end
-function Hub:AddSlider(tab, title, min, max, value, suffix, cb) return addSlider(tab, title, min, max, value, suffix, cb) end
+function Hub:Open() show() end
+function Hub:Close() hide() end
+function Hub:Toggle() toggle() end
+function Hub:IsOpen() return isOpen end
 
-function Hub:SetTheme(name)
-	T = Themes[name] or Themes.Dark
-	frame.BackgroundColor3 = T.bg
-	for _, data in pairs(tabs) do
-		data.btn.BackgroundColor3 = T.panel
-	end
-	contentsPanel()
+function Hub:SetTitle(text)
+	state.title = text
+	titleLabel.Text = text
 end
-function contentsPanel() end
+
+function Hub:SetVersion(text)
+	state.version = text
+	versionLabel.Text = text
+	versionLabel.Size = UDim2.fromOffset(6 + #tostring(text) * 7, 22)
+	titleLabel.Size = UDim2.new(1, -(44 + #tostring(text) * 7), 1, 0)
+end
+
+function Hub:SetStatus(text)
+	statusLabel.Text = text or ""
+end
+
+function Hub:AddTab(name) addTab(name) return Hub end
+function Hub:RenameTab(old, new)
+	local data = pages[old]
+	if not data then return end
+	data.btn.Text = new
+	pages[new] = data
+	pages[old] = nil
+	for i, v in ipairs(pageOrder) do
+		if v == old then pageOrder[i] = new break end
+	end
+	selectPage(new)
+end
+function Hub:RemoveTab(name) removeTab(name) return Hub end
+function Hub:SelectTab(name) selectPage(name) end
+
+function Hub:SetSection(tab, text) return addSection(tab, text) end
+function Hub:AddButton(tab, title, desc, cb) return addButton(tab, title, desc, cb) end
+function Hub:AddToggle(tab, title, desc, def, cb) return addToggle(tab, title, desc, def, cb) end
+function Hub:AddSlider(tab, title, min, max, value, suffix, cb)
+	return addSlider(tab, title, min, max, value, suffix, cb)
+end
+
+function Hub:RemoveRow(row)
+	if row and row.Remove then row:Remove() end
+end
+
+function Hub:ClearTab(tab)
+	local data = pages[tab]
+	if not data then return end
+	for _, child in ipairs(data.container:GetChildren()) do
+		if child:IsA("GuiObject") then child:Destroy() end
+	end
+end
+
+function Hub:Unload()
+	if getgenv and getgenv().ScriptHub == Hub then
+		getgenv().ScriptHub = nil
+	end
+	sheet:Destroy()
+end
 
 function Hub.Destroy()
-	gui:Destroy()
-	if getgenv and getgenv().ScriptHub == Hub then getgenv().ScriptHub = nil end
+	Hub:Unload()
 end
 
-UIS.InputBegan:Connect(function(input, processed)
-	if processed then return end
-	if input.KeyCode == Enum.KeyCode.RightShift then
-		toggleWindow()
-	end
-end)
+---------------------------------------------------------------------
+-- default content
+---------------------------------------------------------------------
+addTab("Scripts")
+addTab("Config")
 
-closeBtn.MouseButton1Click:Connect(function()
-	hideWindow()
-	notify("Hub hidden - R-SHIFT to reopen")
-end)
+addSection("Scripts", "Visuals")
+addButton("Scripts", "Player ESP", "Box, name, distance", function() end)
+addButton("Scripts", "Tracer Lines", "From crosshair", function() end)
+addButton("Scripts", "Silencers", "Toggle weapon outlines", function() end)
+addSection("Scripts", "Camera")
+addToggle("Scripts", "Free Cam", "Detach camera", false, function() end)
+
+addSection("Config", "Aim")
+addSlider("Config", "Sens", 1, 100, 52, "%", function() end)
+addSlider("Config", "fov", 20, 500, 353, "", function() end)
+addSlider("Config", "cam. sens", 1, 100, 32, "", function() end)
+addSection("Config", "Misc")
+addToggle("Config", "Auto Execute", "Run saved config on join", false, function() end)
+addButton("Config", "Save Config", "Write to disk", function() end)
+
+selectPage("Scripts")
 
 if getgenv then getgenv().ScriptHub = Hub end
 
