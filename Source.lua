@@ -1,19 +1,3 @@
--- Platinum · UI kit template
---
--- Copy this file (or just the theme + builders) into any script and build the
--- window from the demo at the bottom. No asset ids, no libraries.
---
--- Style rules this kit reproduces:
---   black panel, 1px white stroke at 70% transparency, 152px wide
---   green header bar (24, 104, 58) with a 1px dark green stroke
---   title in Jura Bold 15px, white, with a black 1.5px text stroke
---   X button is 14x14, red (198, 44, 44), anchored on the panel's top right
---   corner so half of it hangs outside the frame
---   toggle rows are solid colour blocks with a 26x12 switch, never a checkbox
---   dropdown lists are ScrollingFrames capped at 130px tall, ZIndex 20+, and
---   float over the rows below them
---   every connection you add goes through window:track() so unload is clean
-
 local Players = game:GetService("Players")
 local TweenService = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
@@ -645,3 +629,5 @@ local function createDropdown(window, label)
 
 	return dropdown
 end
+
+
